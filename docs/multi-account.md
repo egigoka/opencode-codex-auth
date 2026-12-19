@@ -65,6 +65,10 @@ Matching preference:
 1. strict `identityKey`
 2. refresh token fallback only if identity is unavailable
 
+When a successful login reports a different plan for the same account ID and email,
+the plugin disables the previous plan in that auth mode. It keeps the old record
+out of rotation without deleting it. Signing in again with that plan reactivates it.
+
 ## Rotation strategies
 
 Configured in `runtime.rotationStrategy`:

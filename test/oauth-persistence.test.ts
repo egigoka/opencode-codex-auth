@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest"
 
 import { persistOAuthTokensForMode } from "../lib/codex-native/oauth-persistence.js"
 import { getOpenAIOAuthDomain, loadAuthStorage } from "../lib/storage.js"
+import fixture from "./fixtures/auth-multi.json"
 
 function buildJwt(payload: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
@@ -13,6 +14,35 @@ function buildJwt(payload: Record<string, unknown>): string {
 }
 
 describe("oauth token persistence", () => {
+  it("retires only the previous plan for the same account and user after login", async () => {
+    const account = fixture.openai.accounts[0]
+    const login = async (plan: string, accountId = account.accountId, email = account.email) => {
+      await persistOAuthTokensForMode(
+        {
+          id_token: buildJwt({
+            "https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_plan_type: plan },
+            "https://api.openai.com/profile": { email }
+          }),
+          access_token: account.access,
+          refresh_token: account.refresh,
+          expires_in: 3600
+        },
+        "native"
+      )
+    }
+    await login("pro")
+    await login("pro", "acc_native")
+    await login("pro", account.accountId, "native@example.com")
+    await login(account.plan)
+
+    const domain = getOpenAIOAuthDomain(await loadAuthStorage(), "native")
+    expect(domain?.activeIdentityKey).toBe(account.identityKey)
+    expect(domain?.accounts.filter((entry) => entry.enabled)).toHaveLength(3)
+    expect(domain?.accounts.filter((entry) => !entry.enabled)).toEqual([
+      expect.objectContaining({ accountId: account.accountId, email: account.email, plan: "pro" })
+    ])
+  })
+
   it("bootstraps oauth storage from empty state on first codex login", async () => {
     const previousXdgConfigHome = process.env.XDG_CONFIG_HOME
     const root = await fs.mkdtemp(path.join(process.env.TMPDIR ?? os.tmpdir(), "oauth-persist-"))
