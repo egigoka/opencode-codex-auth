@@ -168,3 +168,53 @@ it("preserves exhaustion when the other domain refreshes the shared snapshot", a
   await refreshQuotaSnapshotsForAuthMenu({ spoofMode: "native", cooldownByIdentity: new Map() })
   expect((await loadSnapshots(defaultSnapshotsPath()))[key].limits[0].leftPct).toBe(0)
 })
+
+it("preserves shared exhausted snapshot during mode-filtered recheck when the other domain still cools", async () => {
+  const { acquire, reset } = await setup()
+  await saveAuthStorage(undefined, (file) => {
+    ensureOpenAIOAuthDomain(file, "codex").accounts = [{ ...account, expires: reset, cooldownUntil: reset }]
+  })
+  expect((await acquire()).identityKey).toBe(key)
+  expect((await loadSnapshots(defaultSnapshotsPath()))[key].limits[0].leftPct).toBe(0)
+})
+
+it("does not restart a quota recheck before selection if a batch exceeds the retry interval", async () => {
+  const { acquire, fetch } = await setup()
+  const realNow = Date.now
+  let clock = realNow()
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock)
+  try {
+    fetch.mockImplementationOnce(async () => {
+      clock += 65_000
+      return Response.json({ rate_limit: { allowed: false, limit_reached: true } })
+    })
+    await expect(acquire()).rejects.toThrow(/cooling down/)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    nowSpy.mockRestore()
+  }
+})
+
+it("keeps fetchQuotaSnapshotFromBackend timeout active while reading the response body", async () => {
+  const { fetchQuotaSnapshotFromBackend } = await import("../lib/codex-quota-fetch.js")
+  const stalledFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const signal = init?.signal
+    return {
+      ok: true,
+      status: 200,
+      json: () =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })
+        })
+    } as unknown as Response
+  })
+
+  const startedAt = Date.now()
+  const result = await fetchQuotaSnapshotFromBackend({
+    accessToken: "token",
+    fetchImpl: stalledFetch as unknown as typeof fetch,
+    timeoutMs: 25
+  })
+  expect(result).toBeNull()
+  expect(Date.now() - startedAt).toBeLessThan(500)
+})

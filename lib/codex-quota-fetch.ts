@@ -172,9 +172,9 @@ export async function fetchQuotaSnapshotFromBackend(input: {
   const fetchImpl = input.fetchImpl ?? fetch
   const timeoutMs = Math.max(1, Math.floor(input.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS))
 
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), timeoutMs)
     const response = await fetchImpl(endpoint, {
       headers: {
         Authorization: `Bearer ${input.accessToken}`,
@@ -183,7 +183,7 @@ export async function fetchQuotaSnapshotFromBackend(input: {
         "User-Agent": input.userAgent ?? "codex_cli_rs"
       },
       signal: controller.signal
-    }).finally(() => clearTimeout(timeout))
+    })
 
     if (!response.ok) {
       input.log?.debug("quota fetch failed", {
@@ -210,6 +210,8 @@ export async function fetchQuotaSnapshotFromBackend(input: {
       endpoint,
       error: error instanceof Error ? error.message : String(error)
     })
+  } finally {
+    clearTimeout(timeout)
   }
 
   return null

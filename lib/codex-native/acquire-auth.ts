@@ -118,6 +118,7 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
   let sawMissingIdentity = false
   let totalAccounts = 0
   let rotationLogged = false
+  let quotaRechecked = false
   let lastSelectionTrace: AccountSelectionTrace | undefined
   const emitAuthFailure = async (details: { outcome: string; status: number; waitMs?: number }): Promise<void> => {
     await input.shareableDebug?.emitAuthFailure({
@@ -169,29 +170,36 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
         })
       }
 
-      const pending = pendingQuota.get(input.authMode)
-      if (pending) {
-        await pending
-        continue
-      }
-      if (
-        (quotaRetryAt.get(input.authMode) ?? 0) <= now &&
-        enabled.some((account) => (account.cooldownUntil ?? 0) > now + AUTH_REFRESH_FAILURE_COOLDOWN_MS)
-      ) {
-        quotaRetryAt.set(input.authMode, now + 60_000)
-        const check = refreshQuotaSnapshotsForAuthMenu({
-          spoofMode: input.authMode,
-          coolingMode: input.authMode,
-          cooldownByIdentity: new Map(),
-          log: input.log
-        })
-          .catch(() => {
-            input.log?.debug("quota recheck failed")
+      if (!quotaRechecked) {
+        const pending = pendingQuota.get(input.authMode)
+        if (pending) {
+          quotaRechecked = true
+          await pending
+          continue
+        }
+        if (
+          (quotaRetryAt.get(input.authMode) ?? 0) <= now &&
+          enabled.some((account) => (account.cooldownUntil ?? 0) > now + AUTH_REFRESH_FAILURE_COOLDOWN_MS)
+        ) {
+          quotaRechecked = true
+          quotaRetryAt.set(input.authMode, now + 60_000)
+          const check = refreshQuotaSnapshotsForAuthMenu({
+            spoofMode: input.authMode,
+            coolingMode: input.authMode,
+            cooldownByIdentity: new Map(),
+            log: input.log
           })
-          .finally(() => pendingQuota.delete(input.authMode))
-        pendingQuota.set(input.authMode, check)
-        await check
-        continue
+            .catch(() => {
+              input.log?.debug("quota recheck failed")
+            })
+            .finally(() => {
+              quotaRetryAt.set(input.authMode, Date.now() + 60_000)
+              pendingQuota.delete(input.authMode)
+            })
+          pendingQuota.set(input.authMode, check)
+          await check
+          continue
+        }
       }
 
       const rotationStrategy: RotationStrategy = input.configuredRotationStrategy ?? domain.strategy ?? "sticky"

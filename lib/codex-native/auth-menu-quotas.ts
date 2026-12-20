@@ -178,7 +178,6 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
   const userAgent = resolveRequestUserAgent(input.spoofMode, resolveCodexOriginator(input.spoofMode))
 
   for (const { mode, domain } of listOpenAIOAuthDomains(auth)) {
-    if (input.coolingMode && mode !== input.coolingMode) continue
     for (let index = 0; index < domain.accounts.length; index += 1) {
       const account = domain.accounts[index]
       if (!account || account.enabled === false) continue
@@ -194,6 +193,7 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
           deadlines.set(`${mode}:${identityKey}`, deadline)
         }
       }
+      if (input.coolingMode && mode !== input.coolingMode) continue
       if (input.coolingMode && !deadlines.has(`${mode}:${identityKey}`)) continue
       if (identityKey) {
         const cooldownUntil = input.cooldownByIdentity.get(identityKey)
