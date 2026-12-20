@@ -189,12 +189,33 @@ export function buildAuthorizeUrl(
   return `${ISSUER}/oauth/authorize?${query}`
 }
 
+async function withOAuthRequestTimeout<T>(
+  input: string | URL | Request,
+  init: RequestInit,
+  timeoutMs: number,
+  consume: (response: Response) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)))
+  try {
+    const response = await fetch(input, { ...init, signal: controller.signal, redirect: "error" })
+    return await consume(response)
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`OAuth request timed out after ${timeoutMs}ms`)
+    }
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 export async function exchangeCodeForTokens(
   code: string,
   redirectUri: string,
   pkce: PkceCodes
 ): Promise<TokenResponse> {
-  const response = await fetchWithTimeout(
+  return await withOAuthRequestTimeout(
     `${ISSUER}/oauth/token`,
     {
       method: "POST",
@@ -207,17 +228,18 @@ export async function exchangeCodeForTokens(
         code_verifier: pkce.verifier
       }).toString()
     },
-    OAUTH_HTTP_TIMEOUT_MS
+    OAUTH_HTTP_TIMEOUT_MS,
+    async (response) => {
+      if (!response.ok) {
+        throw new Error(`Token exchange failed: ${response.status}`)
+      }
+      return (await response.json()) as TokenResponse
+    }
   )
-
-  if (!response.ok) {
-    throw new Error(`Token exchange failed: ${response.status}`)
-  }
-  return (await response.json()) as TokenResponse
 }
 
 export async function refreshAccessToken(refreshToken: string): Promise<TokenResponse> {
-  const response = await fetchWithTimeout(
+  return await withOAuthRequestTimeout(
     `${ISSUER}/oauth/token`,
     {
       method: "POST",
@@ -228,22 +250,23 @@ export async function refreshAccessToken(refreshToken: string): Promise<TokenRes
         client_id: CLIENT_ID
       }).toString()
     },
-    OAUTH_HTTP_TIMEOUT_MS
+    OAUTH_HTTP_TIMEOUT_MS,
+    async (response) => {
+      if (!response.ok) {
+        const raw = await response.text()
+        const parsedError = parseOAuthErrorPayload(raw)
+        const oauthCode = parsedError.code
+
+        const detail = oauthCode ? `${oauthCode}` : `status ${response.status}`
+        const error = new Error(`Token refresh failed (${detail})`) as OAuthTokenRefreshError
+        error.status = response.status
+        error.oauthCode = oauthCode
+        error.oauthMessage = parsedError.message
+        throw error
+      }
+      return (await response.json()) as TokenResponse
+    }
   )
-
-  if (!response.ok) {
-    const raw = await response.text()
-    const parsedError = parseOAuthErrorPayload(raw)
-    const oauthCode = parsedError.code
-
-    const detail = oauthCode ? `${oauthCode}` : `status ${response.status}`
-    const error = new Error(`Token refresh failed (${detail})`) as OAuthTokenRefreshError
-    error.status = response.status
-    error.oauthCode = oauthCode
-    error.oauthMessage = parsedError.message
-    throw error
-  }
-  return (await response.json()) as TokenResponse
 }
 
 function getOpenAIAuthClaims(token: string | undefined): Record<string, unknown> {

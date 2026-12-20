@@ -102,6 +102,32 @@ export class CodexStatus {
       })
     }
 
+    for (const [prefix, fallbackName] of [
+      ["x-codex-primary", "5h"],
+      ["x-codex-secondary", "weekly"]
+    ] as const) {
+      const usedPct = num(input.headers[`${prefix}-used-percent`])
+      if (usedPct === undefined || usedPct < 0 || usedPct > 100) continue
+      const windowMinutes = num(input.headers[`${prefix}-window-minutes`])
+      const name =
+        windowMinutes !== undefined && windowMinutes >= 285 && windowMinutes <= 315
+          ? "5h"
+          : windowMinutes !== undefined && windowMinutes >= 9576 && windowMinutes <= 10584
+            ? "weekly"
+            : fallbackName
+      const codexResetAt =
+        parseResetMs(input.headers[`${prefix}-reset-at`], input.now) ??
+        (() => {
+          const afterSec = num(input.headers[`${prefix}-reset-after-seconds`])
+          return afterSec !== undefined && afterSec >= 0 ? input.now + Math.ceil(afterSec * 1000) : undefined
+        })()
+      limits.push({
+        name,
+        leftPct: Math.max(0, Math.min(100, Math.round(100 - usedPct))),
+        resetsAt: codexResetAt
+      })
+    }
+
     return { updatedAt: input.now, modelFamily: input.modelFamily, limits }
   }
 }

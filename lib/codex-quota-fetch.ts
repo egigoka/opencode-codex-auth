@@ -165,15 +165,16 @@ export async function fetchQuotaSnapshotFromBackend(input: {
   userAgent?: string
   log?: Logger
   fetchImpl?: typeof fetch
+  requireAvailable?: boolean
   timeoutMs?: number
 }): Promise<CodexRateLimitSnapshot | null> {
   const endpoint = resolveQuotaUsageUrl(input.baseUrl)
   const fetchImpl = input.fetchImpl ?? fetch
   const timeoutMs = Math.max(1, Math.floor(input.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS))
 
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), timeoutMs)
     const response = await fetchImpl(endpoint, {
       headers: {
         Authorization: `Bearer ${input.accessToken}`,
@@ -182,7 +183,7 @@ export async function fetchQuotaSnapshotFromBackend(input: {
         "User-Agent": input.userAgent ?? "codex_cli_rs"
       },
       signal: controller.signal
-    }).finally(() => clearTimeout(timeout))
+    })
 
     if (!response.ok) {
       input.log?.debug("quota fetch failed", {
@@ -193,16 +194,24 @@ export async function fetchQuotaSnapshotFromBackend(input: {
     }
 
     const payload = await response.json()
-    return snapshotFromUsagePayload({
+    if (input.requireAvailable) {
+      const rate = isRecord(payload) ? payload.rate_limit : undefined
+      if (!isRecord(rate) || rate.allowed !== true || rate.limit_reached !== false) return null
+    }
+    const snapshot = snapshotFromUsagePayload({
       payload,
       now: input.now ?? Date.now(),
       modelFamily: input.modelFamily ?? "codex"
     })
+    if (input.requireAvailable && !snapshot?.limits.every((limit) => limit.leftPct > 0)) return null
+    return snapshot
   } catch (error) {
     input.log?.debug("quota fetch failed", {
       endpoint,
       error: error instanceof Error ? error.message : String(error)
     })
+  } finally {
+    clearTimeout(timeout)
   }
 
   return null

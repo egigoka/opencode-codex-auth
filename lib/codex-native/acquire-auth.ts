@@ -9,7 +9,10 @@ import { parseJwtClaims } from "../claims.js"
 import { formatAccountLabel } from "./accounts.js"
 import { extractAccountId, refreshAccessToken, type OAuthTokenRefreshError } from "./oauth-utils.js"
 import type { ShareableDebugLogger } from "../shareable-debug.js"
+import { refreshQuotaSnapshotsForAuthMenu } from "./auth-menu-quotas.js"
 
+const pendingQuota = new Map<OpenAIAuthMode, Promise<void>>()
+const quotaRetryAt = new Map<OpenAIAuthMode, number>()
 const AUTH_REFRESH_FAILURE_COOLDOWN_MS = 30_000
 const AUTH_REFRESH_LEASE_MS = 30_000
 const LAST_USED_WRITE_INTERVAL_MS = 60_000
@@ -115,6 +118,7 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
   let sawMissingIdentity = false
   let totalAccounts = 0
   let rotationLogged = false
+  let quotaRechecked = false
   let lastSelectionTrace: AccountSelectionTrace | undefined
   const emitAuthFailure = async (details: { outcome: string; status: number; waitMs?: number }): Promise<void> => {
     await input.shareableDebug?.emitAuthFailure({
@@ -164,6 +168,38 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
           type: "no_enabled_accounts",
           param: "accounts"
         })
+      }
+
+      if (!quotaRechecked) {
+        const pending = pendingQuota.get(input.authMode)
+        if (pending) {
+          quotaRechecked = true
+          await pending
+          continue
+        }
+        if (
+          (quotaRetryAt.get(input.authMode) ?? 0) <= now &&
+          enabled.some((account) => (account.cooldownUntil ?? 0) > now + AUTH_REFRESH_FAILURE_COOLDOWN_MS)
+        ) {
+          quotaRechecked = true
+          quotaRetryAt.set(input.authMode, now + 60_000)
+          const check = refreshQuotaSnapshotsForAuthMenu({
+            spoofMode: input.authMode,
+            coolingMode: input.authMode,
+            cooldownByIdentity: new Map(),
+            log: input.log
+          })
+            .catch(() => {
+              input.log?.debug("quota recheck failed")
+            })
+            .finally(() => {
+              quotaRetryAt.set(input.authMode, Date.now() + 60_000)
+              pendingQuota.delete(input.authMode)
+            })
+          pendingQuota.set(input.authMode, check)
+          await check
+          continue
+        }
       }
 
       const rotationStrategy: RotationStrategy = input.configuredRotationStrategy ?? domain.strategy ?? "sticky"
@@ -557,7 +593,8 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
           message: `All enabled OpenAI accounts are cooling down. Try again in ${formatWaitTime(waitMs)} or run \`opencode auth login\`.`,
           status: 429,
           type: "all_accounts_cooling_down",
-          param: "accounts"
+          param: "accounts",
+          resetsAt: nextAvailableAt
         })
       }
 

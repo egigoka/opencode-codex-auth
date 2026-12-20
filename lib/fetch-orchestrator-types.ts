@@ -56,6 +56,7 @@ export function createFetchOrchestratorState(): FetchOrchestratorState {
 export type FetchOrchestratorDeps = {
   acquireAuth: (context?: FetchOrchestratorAuthContext) => Promise<AuthData>
   setCooldown: (identityKey: string, cooldownUntil: number) => Promise<void>
+  getNextAvailableAt?: () => Promise<number | undefined>
   now?: () => number
   maxAttempts?: number
   quietMode?: boolean

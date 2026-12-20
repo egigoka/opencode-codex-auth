@@ -1,7 +1,7 @@
 import type { Hooks, PluginInput } from "@opencode-ai/plugin"
 import process from "node:process"
 
-import { loadAuthStorage, setAccountCooldown } from "./storage.js"
+import { ensureOpenAIOAuthDomain, loadAuthStorage, setAccountCooldown } from "./storage.js"
 import type { Logger } from "./logger.js"
 import type { OpenAIAuthMode, RotationStrategy } from "./types.js"
 import type {
@@ -672,6 +672,22 @@ export async function CodexAuthPlugin(input: PluginInput, opts: CodexAuthPluginO
           syncCatalogFromAuth,
           setCooldown: async (idKey, cooldownUntil) => {
             await setAccountCooldown(undefined, idKey, cooldownUntil, authMode)
+          },
+          getNextAvailableAt: async () => {
+            const now = Date.now()
+            const authSnapshot = await loadAuthStorage(undefined, { lockReads: false })
+            const domain = ensureOpenAIOAuthDomain(authSnapshot, authMode)
+            return domain.accounts
+              .filter((account) => account.enabled !== false)
+              .reduce<number | undefined>((current, account) => {
+                const cooldownUntil =
+                  typeof account.refreshLeaseUntil === "number" && account.refreshLeaseUntil > now
+                    ? account.refreshLeaseUntil
+                    : account.cooldownUntil
+                if (typeof cooldownUntil !== "number" || cooldownUntil <= now) return current
+                if (current === undefined || cooldownUntil < current) return cooldownUntil
+                return current
+              }, undefined)
           },
           showToast
         })

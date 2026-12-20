@@ -152,8 +152,57 @@ describe("FetchOrchestrator retries", () => {
     const res = await orch.execute("https://api.openai.com/v1/chat/completions")
     expect(res.status).toBe(429)
     expect(acquireAuth).toHaveBeenCalledTimes(3)
-    const body = (await res.json()) as { error?: { type?: string } }
+    const body = (await res.json()) as { error?: { type?: string; resets_at?: number } }
     expect(body.error?.type).toBe("all_accounts_rate_limited")
+    expect(body.error?.resets_at).toBe(2)
+  })
+
+  it("uses Codex 429 reset timestamp for cooldown and emits earliest resets_at across accounts", async () => {
+    const now = 1_797_769_000_000
+    const acquireAuth = vi.fn(async () => ({ access: "a2", identityKey: "id2" }))
+    const setCooldown = vi.fn<(identityKey: string, cooldownUntil: number) => Promise<void>>(async () => {})
+    const getNextAvailableAt = vi.fn(async () => 1_797_779_148_000)
+
+    stubGlobalForTest(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: "usage_limit_reached",
+              message: "The usage limit has been reached",
+              resets_at: 1_797_782_801
+            }
+          }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "x-codex-primary-used-percent": "100",
+              "x-codex-primary-reset-at": "1797782802",
+              "x-codex-secondary-used-percent": "31",
+              "x-codex-secondary-reset-at": "1798346964"
+            }
+          }
+        )
+      })
+    )
+
+    const orch = new FetchOrchestrator({
+      acquireAuth,
+      setCooldown,
+      getNextAvailableAt,
+      now: () => now,
+      maxAttempts: 1
+    })
+
+    const res = await orch.execute("https://chatgpt.com/backend-api/codex/responses")
+    expect(res.status).toBe(429)
+    expect(setCooldown).toHaveBeenCalledWith("id2", 1_797_782_802_000)
+    const body = (await res.json()) as { error?: { type?: string; message?: string; resets_at?: number } }
+    expect(body.error?.type).toBe("all_accounts_rate_limited")
+    expect(body.error?.resets_at).toBe(1_797_779_148)
+    expect(body.error?.message).toContain("2h 49m")
   })
 
   it("clamps maxAttempts to at least one attempt", async () => {
