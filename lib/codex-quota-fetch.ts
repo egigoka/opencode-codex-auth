@@ -165,6 +165,7 @@ export async function fetchQuotaSnapshotFromBackend(input: {
   userAgent?: string
   log?: Logger
   fetchImpl?: typeof fetch
+  requireAvailable?: boolean
   timeoutMs?: number
 }): Promise<CodexRateLimitSnapshot | null> {
   const endpoint = resolveQuotaUsageUrl(input.baseUrl)
@@ -193,11 +194,21 @@ export async function fetchQuotaSnapshotFromBackend(input: {
     }
 
     const payload = await response.json()
-    return snapshotFromUsagePayload({
+    if (input.requireAvailable) {
+      const rate = isRecord(payload) ? payload.rate_limit : undefined
+      if (!isRecord(rate) || rate.allowed !== true || rate.limit_reached !== false) return null
+    }
+    const snapshot = snapshotFromUsagePayload({
       payload,
       now: input.now ?? Date.now(),
       modelFamily: input.modelFamily ?? "codex"
     })
+    if (
+      input.requireAvailable &&
+      !["5h", "weekly"].every((name) => snapshot?.limits.some((limit) => limit.name === name && limit.leftPct > 0))
+    )
+      return null
+    return snapshot
   } catch (error) {
     input.log?.debug("quota fetch failed", {
       endpoint,

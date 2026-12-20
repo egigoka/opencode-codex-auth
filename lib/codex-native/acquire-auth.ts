@@ -9,7 +9,9 @@ import { parseJwtClaims } from "../claims.js"
 import { formatAccountLabel } from "./accounts.js"
 import { extractAccountId, refreshAccessToken, type OAuthTokenRefreshError } from "./oauth-utils.js"
 import type { ShareableDebugLogger } from "../shareable-debug.js"
+import { refreshQuotaSnapshotsForAuthMenu } from "./auth-menu-quotas.js"
 
+const quotaRetryAt = new Map<OpenAIAuthMode, number>()
 const AUTH_REFRESH_FAILURE_COOLDOWN_MS = 30_000
 const AUTH_REFRESH_LEASE_MS = 30_000
 const LAST_USED_WRITE_INTERVAL_MS = 60_000
@@ -164,6 +166,20 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
           type: "no_enabled_accounts",
           param: "accounts"
         })
+      }
+
+      if (
+        (quotaRetryAt.get(input.authMode) ?? 0) <= now &&
+        enabled.some((account) => (account.cooldownUntil ?? 0) > now + AUTH_REFRESH_FAILURE_COOLDOWN_MS)
+      ) {
+        quotaRetryAt.set(input.authMode, now + 60_000)
+        await refreshQuotaSnapshotsForAuthMenu({
+          spoofMode: input.authMode,
+          coolingMode: input.authMode,
+          cooldownByIdentity: new Map(),
+          log: input.log
+        }).catch(() => input.log?.debug("quota recheck failed"))
+        continue
       }
 
       const rotationStrategy: RotationStrategy = input.configuredRotationStrategy ?? domain.strategy ?? "sticky"

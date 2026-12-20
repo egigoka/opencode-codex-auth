@@ -91,7 +91,7 @@ async function persistRefreshedTokensForQuotaSnapshot(input: {
     target.lastUsed = now
     hydrateAccountIdentityFromAccessClaims(target)
     delete target.refreshLeaseUntil
-    delete target.cooldownUntil
+    if ((target.cooldownUntil ?? 0) <= now) delete target.cooldownUntil
 
     input.mirror.refresh = target.refresh
     input.mirror.access = target.access
@@ -119,7 +119,7 @@ async function releaseFailedRefreshClaimForQuotaSnapshot(input: { claim: Refresh
     }
     delete target.refreshLeaseUntil
     if (target.enabled !== false) {
-      target.cooldownUntil = input.now + AUTH_MENU_QUOTA_FAILURE_COOLDOWN_MS
+      target.cooldownUntil = Math.max(target.cooldownUntil ?? 0, input.now + AUTH_MENU_QUOTA_FAILURE_COOLDOWN_MS)
     }
     return authFile
   })
@@ -149,6 +149,7 @@ export type RefreshQuotaSnapshotsInput = {
   spoofMode: CodexSpoofMode
   log?: Logger
   cooldownByIdentity: Map<string, number>
+  coolingMode?: OpenAIAuthMode
 }
 
 type RefreshCandidate = {
@@ -168,13 +169,16 @@ type RefreshCandidate = {
 export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapshotsInput): Promise<void> {
   const auth = await loadAuthStorage()
   const snapshotPath = defaultSnapshotsPath()
-  const existingSnapshots: Record<string, { updatedAt?: number }> = await loadSnapshots(snapshotPath).catch(() => ({}))
+  const existingSnapshots: Record<string, CodexRateLimitSnapshot> = await loadSnapshots(snapshotPath).catch(() => ({}))
   const snapshotUpdates: Record<string, CodexRateLimitSnapshot> = {}
-  const fetchRequests: Array<{ identityKey: string; accessToken: string; accountId?: string }> = []
+  const deadlines = new Map<string, number>()
+  const fetchRequests: Array<{ mode: OpenAIAuthMode; identityKey: string; accessToken: string; accountId?: string }> =
+    []
   const refreshCandidates: RefreshCandidate[] = []
   const userAgent = resolveRequestUserAgent(input.spoofMode, resolveCodexOriginator(input.spoofMode))
 
   for (const { mode, domain } of listOpenAIOAuthDomains(auth)) {
+    if (input.coolingMode && mode !== input.coolingMode) continue
     for (let index = 0; index < domain.accounts.length; index += 1) {
       const account = domain.accounts[index]
       if (!account || account.enabled === false) continue
@@ -182,6 +186,15 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
       hydrateAccountIdentityFromAccessClaims(account)
       const identityKey = account.identityKey
       const now = Date.now()
+      const deadline = account.cooldownUntil
+      // Only a matching exhausted window identifies a quota cooldown. Keep Retry-After and auth backoffs.
+      if (identityKey && deadline && deadline > now) {
+        const limits = existingSnapshots[identityKey]?.limits
+        if (Array.isArray(limits) && limits.some((limit) => limit?.leftPct === 0 && limit.resetsAt === deadline)) {
+          deadlines.set(`${mode}:${identityKey}`, deadline)
+        }
+      }
+      if (input.coolingMode && !deadlines.has(`${mode}:${identityKey}`)) continue
       if (identityKey) {
         const cooldownUntil = input.cooldownByIdentity.get(identityKey)
         if (typeof cooldownUntil === "number" && cooldownUntil > now) continue
@@ -212,6 +225,7 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
 
       if (accessToken && account.identityKey) {
         fetchRequests.push({
+          mode,
           identityKey: account.identityKey,
           accessToken,
           accountId: account.accountId
@@ -235,6 +249,7 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
       if (!persisted || !candidate.mirror.identityKey) return
 
       fetchRequests.push({
+        mode: candidate.mode,
         identityKey: candidate.mirror.identityKey,
         accessToken: persisted,
         accountId: candidate.mirror.accountId
@@ -253,6 +268,7 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
   })
 
   await runWithConcurrency(fetchRequests, AUTH_MENU_QUOTA_FETCH_CONCURRENCY, async (request) => {
+    const deadline = deadlines.get(`${request.mode}:${request.identityKey}`)
     const snapshot = await fetchQuotaSnapshotFromBackend({
       accessToken: request.accessToken,
       accountId: request.accountId,
@@ -260,11 +276,29 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
       modelFamily: "codex",
       userAgent,
       log: input.log,
+      requireAvailable: deadline !== undefined,
       timeoutMs: AUTH_MENU_QUOTA_FETCH_TIMEOUT_MS
     })
     if (!snapshot) {
       input.cooldownByIdentity.set(request.identityKey, Date.now() + AUTH_MENU_QUOTA_FAILURE_COOLDOWN_MS)
       return
+    }
+    if (deadline !== undefined) {
+      let cleared = false
+      await saveAuthStorage(undefined, (file) => {
+        const domain = ensureOpenAIOAuthDomain(file, request.mode)
+        const current = domain.accounts.find((entry) => entry.identityKey === request.identityKey)
+        if (
+          current &&
+          current.enabled !== false &&
+          current.access === request.accessToken &&
+          current.cooldownUntil === deadline
+        ) {
+          delete current.cooldownUntil
+          cleared = true
+        }
+      })
+      if (!cleared) return
     }
     input.cooldownByIdentity.delete(request.identityKey)
     snapshotUpdates[request.identityKey] = snapshot
