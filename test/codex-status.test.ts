@@ -124,4 +124,24 @@ describe("CodexStatus headers", () => {
     })
     expect(snap.limits).toHaveLength(0)
   })
+
+  it("parses x-codex-primary and x-codex-secondary headers", () => {
+    const s = new CodexStatus()
+    const snap = s.parseFromHeaders({
+      now: 1_797_769_000_000,
+      modelFamily: "codex",
+      headers: {
+        "x-codex-primary-used-percent": "100",
+        "x-codex-primary-reset-at": "1797782802",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-secondary-used-percent": "31",
+        "x-codex-secondary-reset-at": "1798346964",
+        "x-codex-secondary-window-minutes": "10080"
+      }
+    })
+    expect(snap.limits).toEqual([
+      { name: "5h", leftPct: 0, resetsAt: 1_797_782_802_000 },
+      { name: "weekly", leftPct: 69, resetsAt: 1_798_346_964_000 }
+    ])
+  })
 })

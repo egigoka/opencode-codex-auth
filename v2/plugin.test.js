@@ -1,6 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { buildV2OAuthMethodRegistration, commandArgsForTool, createV1EventForwarder, isV2OAuthMethodExposed, oauthCredential } from "../server.js"
+import {
+  buildV2OAuthMethodRegistration,
+  commandArgsForTool,
+  createV1EventForwarder,
+  isV2OAuthMethodExposed,
+  oauthCredential,
+  shouldSuppressRetryForCooldown
+} from "../server.js"
 
 test("oauthCredential maps success results and rejects failures", async () => {
   assert.deepEqual(
@@ -131,4 +138,66 @@ test("v1 event forwarder translates session deletion cleanup", async () => {
   assert.deepEqual(received[0], {
     event: { type: "session.deleted", properties: { info: { id: "s1" } } }
   })
+})
+
+test("v2 retry hook suppresses retries for long all-account cooldowns and keeps short ones", () => {
+  const now = 1_797_769_000_000
+  const longReset = Math.ceil((now + 120_000) / 1000)
+  const shortReset = Math.ceil((now + 5_000) / 1000)
+
+  assert.equal(
+    shouldSuppressRetryForCooldown(
+      {
+        error: {
+          status: 429,
+          response: { body: JSON.stringify({ error: { type: "all_accounts_cooling_down", resets_at: longReset } }) }
+        },
+        decision: { retry: true, delay: 2000 }
+      },
+      now
+    ),
+    true
+  )
+
+  assert.equal(
+    shouldSuppressRetryForCooldown(
+      {
+        error: {
+          status: 429,
+          response: { body: JSON.stringify({ error: { type: "all_accounts_rate_limited", resets_at: longReset } }) }
+        },
+        decision: { retry: true, delay: 2000 }
+      },
+      now
+    ),
+    true
+  )
+
+  assert.equal(
+    shouldSuppressRetryForCooldown(
+      {
+        error: {
+          status: 429,
+          response: { body: JSON.stringify({ error: { type: "all_accounts_cooling_down", resets_at: shortReset } }) }
+        },
+        decision: { retry: true, delay: 2000 }
+      },
+      now
+    ),
+    false
+  )
+
+  assert.equal(
+    shouldSuppressRetryForCooldown(
+      {
+        error: {
+          status: 500,
+          response: { body: JSON.stringify({ error: { type: "all_accounts_cooling_down", resets_at: longReset } }) }
+        },
+        decision: { retry: true, delay: 2000 }
+      },
+      now
+    ),
+    false
+  )
 })

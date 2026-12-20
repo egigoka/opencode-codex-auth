@@ -585,7 +585,8 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
           message: `All enabled OpenAI accounts are cooling down. Try again in ${formatWaitTime(waitMs)} or run \`opencode auth login\`.`,
           status: 429,
           type: "all_accounts_cooling_down",
-          param: "accounts"
+          param: "accounts",
+          resetsAt: nextAvailableAt
         })
       }
 

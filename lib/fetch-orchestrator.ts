@@ -1,4 +1,4 @@
-import { computeBackoffMs, parseRetryAfterMs } from "./rate-limit.js"
+import { computeBackoffMs, parseRateLimitResetAtMs } from "./rate-limit.js"
 import { createSyntheticErrorResponse, formatWaitTime, isPluginFatalError } from "./fatal-errors.js"
 import {
   DEFAULT_ACCOUNT_SWITCH_TOAST_DEBOUNCE_MS,
@@ -250,6 +250,7 @@ export class FetchOrchestrator {
     }
     let sessionToastEmitted = false
     let lastResponse: Response | undefined
+    let earliestKnownResetAt: number | undefined
     let previousAttemptStatus: number | null = null
     let previousAttemptAccountKey: string | null = null
 
@@ -362,17 +363,18 @@ export class FetchOrchestrator {
       previousAttemptAccountKey = retryAccountKey
 
       // Handle 429
-      const retryAfterStr = response.headers.get("retry-after")
+      const resetAtMs = await parseRateLimitResetAtMs(response, now)
+      if (resetAtMs !== undefined && (earliestKnownResetAt === undefined || resetAtMs < earliestKnownResetAt)) {
+        earliestKnownResetAt = resetAtMs
+      }
       if (auth.identityKey) {
-        const headerMap = { "retry-after": retryAfterStr ?? undefined }
-        const retryAfterMs = parseRetryAfterMs(headerMap, now)
         const fallbackMs = computeBackoffMs({
           attempt,
           baseMs: 5000,
           maxMs: 5000,
           jitterMaxMs: 0
         })
-        const cooldownUntil = now + (retryAfterMs ?? fallbackMs)
+        const cooldownUntil = resetAtMs ?? now + fallbackMs
         try {
           await this.deps.setCooldown(auth.identityKey, cooldownUntil)
         } catch (error) {
@@ -389,14 +391,32 @@ export class FetchOrchestrator {
     }
 
     if (lastResponse?.status === 429) {
-      const retryAfterRaw = lastResponse.headers.get("retry-after")
-      const retryAfterMs = parseRetryAfterMs({ "retry-after": retryAfterRaw ?? undefined }, nowFn())
-      const waitLabel = typeof retryAfterMs === "number" ? formatWaitTime(retryAfterMs) : "a short while"
+      const now = nowFn()
+      let persistedNextAvailableAt: number | undefined
+      if (this.deps.getNextAvailableAt) {
+        try {
+          persistedNextAvailableAt = await this.deps.getNextAvailableAt()
+        } catch (error) {
+          if (error instanceof Error) {
+            // Best-effort lookup; fall back to observed 429 reset timestamps.
+          }
+        }
+      }
+      let resetsAt: number | undefined
+      for (const candidate of [earliestKnownResetAt, persistedNextAvailableAt]) {
+        if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > now) {
+          resetsAt = resetsAt === undefined ? candidate : Math.min(resetsAt, candidate)
+        }
+      }
+      const waitLabel = resetsAt !== undefined ? formatWaitTime(Math.max(0, resetsAt - now)) : "a short while"
       return createSyntheticErrorResponse(
         `All attempted OpenAI accounts are rate limited. Try again in ${waitLabel} or run \`opencode auth login\` to add another account.`,
         429,
         "all_accounts_rate_limited",
-        "accounts"
+        "accounts",
+        undefined,
+        undefined,
+        resetsAt
       )
     }
 

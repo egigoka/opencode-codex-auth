@@ -280,6 +280,7 @@ describe("codex-native fatal responses", () => {
     const body = await response?.json()
     expect(body.error.type).toBe("all_accounts_cooling_down")
     expect(body.error.message).toContain("Try again in")
+    expect(body.error.resets_at).toBe(Math.ceil((now.getTime() + 90_000) / 1000))
   })
 
   it("returns synthetic invalid-grant guidance for refresh failures", async () => {

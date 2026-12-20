@@ -73,6 +73,7 @@ export type CreateOpenAIFetchHandlerInput = {
     selectionTrace?: { attemptKey?: string }
   }) => Promise<CodexModelInfo[] | undefined>
   setCooldown: (idKey: string, cooldownUntil: number) => Promise<void>
+  getNextAvailableAt?: () => Promise<number | undefined>
   showToast: (message: string, variant?: "info" | "success" | "warning" | "error", quietMode?: boolean) => Promise<void>
 }
 
@@ -268,6 +269,7 @@ export function createOpenAIFetchHandler(input: CreateOpenAIFetchHandlerInput) {
         return auth
       },
       setCooldown: input.setCooldown,
+      getNextAvailableAt: input.getNextAvailableAt,
       quietMode: input.quietMode,
       state: orchestratorState,
       onSessionObserved: async ({ event }) => {
@@ -455,6 +457,9 @@ export function createOpenAIFetchHandler(input: CreateOpenAIFetchHandlerInput) {
           identityKey: auth.identityKey,
           accountLabel: auth.accountLabel
         })
+        if (response.status === 429) {
+          persistRateLimitSnapshotFromResponse(response, auth.identityKey)
+        }
       }
     })
 

@@ -5,6 +5,7 @@ export type PluginFatalErrorInput = {
   param?: string
   source?: string
   hint?: string
+  resetsAt?: number
 }
 
 export class PluginFatalError extends Error {
@@ -13,6 +14,7 @@ export class PluginFatalError extends Error {
   readonly param?: string
   readonly source?: string
   readonly hint?: string
+  readonly resetsAt?: number
 
   constructor(input: PluginFatalErrorInput) {
     super(input.message)
@@ -22,6 +24,7 @@ export class PluginFatalError extends Error {
     this.param = input.param
     this.source = input.source
     this.hint = input.hint
+    this.resetsAt = input.resetsAt
   }
 }
 
@@ -35,9 +38,19 @@ export function createSyntheticErrorResponse(
   type = "hard_stop",
   param?: string,
   source?: string,
-  hint?: string
+  hint?: string,
+  resetsAt?: number
 ): Response {
-  const errorPayload: { error: { message: string; type: string; param?: string; source?: string; hint?: string } } = {
+  const errorPayload: {
+    error: {
+      message: string
+      type: string
+      param?: string
+      source?: string
+      hint?: string
+      resets_at?: number
+    }
+  } = {
     error: {
       message,
       type
@@ -53,6 +66,9 @@ export function createSyntheticErrorResponse(
   if (hint) {
     errorPayload.error.hint = hint
   }
+  if (typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0) {
+    errorPayload.error.resets_at = Math.ceil(resetsAt / 1000)
+  }
 
   return new Response(JSON.stringify(errorPayload), {
     status,
@@ -61,13 +77,23 @@ export function createSyntheticErrorResponse(
 }
 
 export function toSyntheticErrorResponse(error: PluginFatalError): Response {
-  return createSyntheticErrorResponse(error.message, error.status, error.type, error.param, error.source, error.hint)
+  return createSyntheticErrorResponse(
+    error.message,
+    error.status,
+    error.type,
+    error.param,
+    error.source,
+    error.hint,
+    error.resetsAt
+  )
 }
 
 export function formatWaitTime(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000))
-  const minutes = Math.floor(totalSeconds / 60)
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
   if (minutes > 0) return `${minutes}m ${seconds}s`
   return `${seconds}s`
 }

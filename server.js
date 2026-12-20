@@ -59,6 +59,25 @@ export function buildV2OAuthMethodRegistration(method, id) {
     }
   }
 }
+const LONG_COOLDOWN_RETRY_SUPPRESS_MS = 30_000
+const COOLDOWN_ERROR_TYPES = new Set(["all_accounts_cooling_down", "all_accounts_rate_limited"])
+
+export function shouldSuppressRetryForCooldown(event, now = Date.now()) {
+  if (event?.decision?.retry === false) return false
+  if (event?.error?.status !== 429) return false
+  const body = event?.error?.response?.body
+  if (typeof body !== "string" || !body.trim().startsWith("{")) return false
+  try {
+    const parsed = JSON.parse(body)
+    const error = parsed?.error
+    if (!error || !COOLDOWN_ERROR_TYPES.has(error.type)) return false
+    if (typeof error.resets_at !== "number" || !Number.isFinite(error.resets_at)) return false
+    return error.resets_at * 1000 - now > LONG_COOLDOWN_RETRY_SUPPRESS_MS
+  } catch {
+    return false
+  }
+}
+
 export function createV1EventForwarder(hooks) {
   return async (event) => {
     const type = event?.type
@@ -196,6 +215,15 @@ export default {
             body: JSON.stringify(body),
             signal: request.signal
           })
+        },
+        { providerID: "openai" }
+      )
+      await ctx.session.hook(
+        "retry",
+        (event) => {
+          if (shouldSuppressRetryForCooldown(event)) {
+            event.decision = { retry: false }
+          }
         },
         { providerID: "openai" }
       )
