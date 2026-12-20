@@ -11,6 +11,7 @@ import { extractAccountId, refreshAccessToken, type OAuthTokenRefreshError } fro
 import type { ShareableDebugLogger } from "../shareable-debug.js"
 import { refreshQuotaSnapshotsForAuthMenu } from "./auth-menu-quotas.js"
 
+const pendingQuota = new Map<OpenAIAuthMode, Promise<void>>()
 const quotaRetryAt = new Map<OpenAIAuthMode, number>()
 const AUTH_REFRESH_FAILURE_COOLDOWN_MS = 30_000
 const AUTH_REFRESH_LEASE_MS = 30_000
@@ -168,17 +169,28 @@ export async function acquireOpenAIAuth(input: AcquireOpenAIAuthInput): Promise<
         })
       }
 
+      const pending = pendingQuota.get(input.authMode)
+      if (pending) {
+        await pending
+        continue
+      }
       if (
         (quotaRetryAt.get(input.authMode) ?? 0) <= now &&
         enabled.some((account) => (account.cooldownUntil ?? 0) > now + AUTH_REFRESH_FAILURE_COOLDOWN_MS)
       ) {
         quotaRetryAt.set(input.authMode, now + 60_000)
-        await refreshQuotaSnapshotsForAuthMenu({
+        const check = refreshQuotaSnapshotsForAuthMenu({
           spoofMode: input.authMode,
           coolingMode: input.authMode,
           cooldownByIdentity: new Map(),
           log: input.log
-        }).catch(() => input.log?.debug("quota recheck failed"))
+        })
+          .catch(() => {
+            input.log?.debug("quota recheck failed")
+          })
+          .finally(() => pendingQuota.delete(input.authMode))
+        pendingQuota.set(input.authMode, check)
+        await check
         continue
       }
 

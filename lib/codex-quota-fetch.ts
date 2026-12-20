@@ -203,11 +203,7 @@ export async function fetchQuotaSnapshotFromBackend(input: {
       now: input.now ?? Date.now(),
       modelFamily: input.modelFamily ?? "codex"
     })
-    if (
-      input.requireAvailable &&
-      !["5h", "weekly"].every((name) => snapshot?.limits.some((limit) => limit.name === name && limit.leftPct > 0))
-    )
-      return null
+    if (input.requireAvailable && !snapshot?.limits.every((limit) => limit.leftPct > 0)) return null
     return snapshot
   } catch (error) {
     input.log?.debug("quota fetch failed", {

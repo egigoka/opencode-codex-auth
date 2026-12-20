@@ -110,3 +110,61 @@ it("retains exhaustion evidence if the access token changes during the check", a
   await expect(acquire()).rejects.toThrow(/cooling down/)
   expect((await loadSnapshots(defaultSnapshotsPath()))[key].limits[0].leftPct).toBe(0)
 })
+
+it("recovers a weekly-only account", async () => {
+  const { acquire, fetch } = await setup()
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      rate_limit: {
+        allowed: true,
+        limit_reached: false,
+        primary_window: { used_percent: 34, limit_window_seconds: 604800 }
+      }
+    })
+  )
+  expect((await acquire()).identityKey).toBe(key)
+})
+
+it("shares a pending quota check across concurrent requests", async () => {
+  const { acquire, fetch } = await setup()
+  const respond = fetch.getMockImplementation()!
+  fetch.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    return respond()
+  })
+  const results = await Promise.allSettled([acquire(), acquire()])
+  expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"])
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it("keeps the matching deadline through a plan change during refresh", async () => {
+  const { acquire, fetch } = await setup()
+  await saveAuthStorage(undefined, (file) => {
+    ensureOpenAIOAuthDomain(file, "native").accounts[0].expires = Date.now() - 1000
+  })
+  const claims = { "https://api.openai.com/auth": { chatgpt_plan_type: "pro", chatgpt_account_id: account.accountId } }
+  const token = `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`
+  fetch.mockResolvedValueOnce(
+    Response.json({ access_token: token, refresh_token: "next", expires_in: 3600, id_token: token })
+  )
+  expect((await acquire()).identityKey).toBe(key.replace("|plus", "|pro"))
+})
+
+it("preserves exhaustion when the other domain refreshes the shared snapshot", async () => {
+  const { fetch } = await setup()
+  await saveAuthStorage(undefined, (file) => {
+    ensureOpenAIOAuthDomain(file, "codex").accounts = [{ ...account, expires: Date.now() + 3600000 }]
+  })
+  fetch.mockImplementation(async () =>
+    Response.json({
+      rate_limit: {
+        allowed: false,
+        limit_reached: true,
+        primary_window: { used_percent: 34, limit_window_seconds: 604800 }
+      }
+    })
+  )
+  const { refreshQuotaSnapshotsForAuthMenu } = await import("../lib/codex-native/auth-menu-quotas.js")
+  await refreshQuotaSnapshotsForAuthMenu({ spoofMode: "native", cooldownByIdentity: new Map() })
+  expect((await loadSnapshots(defaultSnapshotsPath()))[key].limits[0].leftPct).toBe(0)
+})

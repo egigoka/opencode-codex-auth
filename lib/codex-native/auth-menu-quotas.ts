@@ -248,6 +248,14 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
       })
       if (!persisted || !candidate.mirror.identityKey) return
 
+      const oldKey = `${candidate.mode}:${candidate.identityKey}`
+      const deadline = deadlines.get(oldKey)
+      if (deadline && candidate.mirror.identityKey !== candidate.identityKey) {
+        deadlines.delete(oldKey)
+        deadlines.set(`${candidate.mode}:${candidate.mirror.identityKey}`, deadline)
+        // Keep the evidence under the refreshed plan even if the usage request fails.
+        snapshotUpdates[candidate.mirror.identityKey] = existingSnapshots[candidate.identityKey]
+      }
       fetchRequests.push({
         mode: candidate.mode,
         identityKey: candidate.mirror.identityKey,
@@ -299,9 +307,13 @@ export async function refreshQuotaSnapshotsForAuthMenu(input: RefreshQuotaSnapsh
         }
       })
       if (!cleared) return
+      deadlines.delete(`${request.mode}:${request.identityKey}`)
     }
     input.cooldownByIdentity.delete(request.identityKey)
-    snapshotUpdates[request.identityKey] = snapshot
+    // Domains share one snapshot. Preserve it until all matching cooldowns clear.
+    if (!deadlines.has(`native:${request.identityKey}`) && !deadlines.has(`codex:${request.identityKey}`)) {
+      snapshotUpdates[request.identityKey] = snapshot
+    }
   })
 
   if (Object.keys(snapshotUpdates).length === 0) return
